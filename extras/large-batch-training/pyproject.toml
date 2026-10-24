@@ -1,0 +1,40 @@
+[project]
+name = "large-batch-training"
+version = "0.0.1"
+description = "Replicating Keskar et al. 2017, On Large-Batch Training for Deep Learning"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    # jax-mps 0.11 requires jax and jaxlib 0.11.x.
+    "jax==0.11.*",
+    "jax-mps>=0.11.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "optax>=0.2.8",
+    "grain>=0.2.18",
+    "numpy>=2.5.4",
+    "scipy>=1.18.1",
+    "jaxtyping>=0.3.11",
+    "ml-collections>=1.1.0",
+    "absl-py>=2.5.1",
+    "matplotlib>=3.11.2",
+    "trackio>=0.42.0",
+    "huggingface-hub>=1.33.0",
+    "pyarrow>=26.0.0",
+    "pillow>=12.3.0",
+    "equinox>=0.13.8",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.1",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "NPY", "RUF"]
+ignore = ["F722"]

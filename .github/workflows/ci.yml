@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          # Match the local interpreter; unpinned, uv picks the newest CPython.
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --only-dev
+      - run: uv run --only-dev ruff check .
+      - run: uv run --only-dev ruff format --check .
