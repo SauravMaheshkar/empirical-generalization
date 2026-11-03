@@ -3,7 +3,6 @@ import io
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 import grain
 import jax
@@ -16,22 +15,21 @@ from jax.scipy.ndimage import map_coordinates
 from jaxtyping import Array, Float, Int32, PRNGKeyArray, UInt8
 from PIL import Image
 
-DatasetName = Literal["mnist", "cifar10", "cifar100"]
 Images = UInt8[np.ndarray, "n h w c"]
 Labels = Int32[np.ndarray, " n"]
 Batch = tuple[Images, Labels]
 
 
-@dataclass(frozen=True)
-class Source:
-    repo: str
-    revision: str
-    image: str
-    label: str
+DATASETS = {
+    "mnist": ("ylecun/mnist", "image", "label"),
+    "cifar10": ("uoft-cs/cifar10", "img", "label"),
+    "cifar100": ("uoft-cs/cifar100", "img", "fine_label"),
+}
+NUM_CLASSES = {"mnist": 10, "cifar10": 10, "cifar100": 100}
 
 
 @dataclass(frozen=True)
-class Split:
+class Dataset:
     images: Images
     labels: Labels
 
@@ -41,84 +39,53 @@ class Split:
     def __getitem__(self, index: int) -> tuple[UInt8[np.ndarray, "h w c"], np.int32]:
         return self.images[index], self.labels[index]
 
-    def subset(self, n: int, seed: int) -> "Split":
-        if n > len(self):
-            raise ValueError(f"cannot take {n} examples from a split of {len(self)}")
-        indices = np.sort(np.random.default_rng(seed).permutation(len(self))[:n])
-        return Split(self.images[indices], self.labels[indices])
-
-
-@dataclass(frozen=True)
-class Dataset:
-    train: Split
-    test: Split
-
-
-SOURCES: dict[DatasetName, Source] = {
-    "mnist": Source("ylecun/mnist", "77f3279092a1c1579b2250db8eafed0ad422088c", "image", "label"),
-    "cifar10": Source(
-        "uoft-cs/cifar10", "0b2714987fa478483af9968de7c934580d0bb9a2", "img", "label"
-    ),
-    "cifar100": Source(
-        "uoft-cs/cifar100", "aadb3af77e9048adbea6b47c21a81e47dd092ae5", "img", "fine_label"
-    ),
-}
-
 
 @functools.cache
-def load(name: DatasetName) -> Dataset:
-    source = SOURCES[name]
-    root = Path(
-        snapshot_download(
-            source.repo, repo_type="dataset", revision=source.revision, allow_patterns="*.parquet"
-        )
-    )
-    return Dataset(read_split(root, "train", source), read_split(root, "test", source))
+def load(name: str) -> tuple[Dataset, Dataset]:
+    repo, image, label = DATASETS[name]
+    root = Path(snapshot_download(repo, repo_type="dataset", allow_patterns="*.parquet"))
+    splits = []
+    for split in ("train", "test"):
+        files = sorted(root.glob(f"*/{split}-*.parquet"))
+        if not files:
+            raise FileNotFoundError(f"{root} has no {split} parquet")
+        table = pa.concat_tables(pq.read_table(f, columns=[image, label]) for f in files)
+        pngs = table.column(image).combine_chunks().field("bytes").to_pylist()
+        images = np.stack([np.asarray(Image.open(io.BytesIO(png))) for png in pngs])
+        if images.ndim == 3:
+            images = images[..., None]  # greyscale PNGs decode without one
+        splits.append(Dataset(images, table.column(label).to_numpy().astype(np.int32)))
+    train_dataset, test_dataset = splits
+    return train_dataset, test_dataset
 
 
-def read_split(root: Path, split: str, source: Source) -> Split:
-    files = sorted(root.glob(f"*/{split}-*.parquet"))
-    if not files:
-        raise FileNotFoundError(f"{source.repo}@{source.revision} has no {split} parquet")
-    table = pa.concat_tables(pq.read_table(f, columns=[source.image, source.label]) for f in files)
-    pngs = table.column(source.image).combine_chunks().field("bytes").to_pylist()
-    images = np.stack([np.asarray(Image.open(io.BytesIO(png))) for png in pngs])
-    if images.ndim == 3:
-        images = images[..., None]  # greyscale PNGs decode without one
-    return Split(images, table.column(source.label).to_numpy().astype(np.int32))
-
-
-def epoch(split: Split, batch_size: int, seed: int, index: int) -> Iterator[Batch]:
-    n = len(split)
-    stream = grain.MapDataset.source(split).shuffle(seed=seed).repeat()
+def epoch(dataset: Dataset, batch_size: int, seed: int, index: int) -> Iterator[Batch]:
+    n = len(dataset)
+    stream = grain.MapDataset.source(dataset).shuffle(seed=seed).repeat()
     return iter(stream[index * n : (index + 1) * n].batch(batch_size, drop_remainder=True))
 
 
 # Equal sizes: BN statistics are per chunk.
-def chunks(split: Split, size: int) -> Iterator[Batch]:
-    if len(split) % size:
-        raise ValueError(f"a split of {len(split)} examples is not a multiple of {size}")
-    return iter(grain.MapDataset.source(split).batch(size))
+def chunks(dataset: Dataset, size: int) -> Iterator[Batch]:
+    if len(dataset) % size:
+        raise ValueError(f"a dataset of {len(dataset)} examples is not a multiple of {size}")
+    return iter(grain.MapDataset.source(dataset).batch(size))
 
 
 def to_unit(images: UInt8[Array, "*b h w c"]) -> Float[Array, "*b h w c"]:
     return images.astype(jnp.float32) / 255.0
 
 
-# The paper's Keras ImageDataGenerator(rotation_range=10, width_shift_range=0.2,
-# height_shift_range=0.2, horizontal_flip=True), fill_mode="nearest".
-ROTATION_DEGREES = 10.0
-SHIFT_FRACTION = 0.2
-
-
-def augment_image(key: PRNGKeyArray, image: Float[Array, "h w c"]) -> Float[Array, "h w c"]:
+def augment_image(
+    key: PRNGKeyArray, image: Float[Array, "h w c"], rotation_degrees: float, shift_fraction: float
+) -> Float[Array, "h w c"]:
     rotation_key, shift_key, flip_key = jax.random.split(key, 3)
     degrees = jax.random.uniform(
-        rotation_key, (), minval=-ROTATION_DEGREES, maxval=ROTATION_DEGREES
+        rotation_key, (), minval=-rotation_degrees, maxval=rotation_degrees
     )
     angle = jnp.deg2rad(degrees)
     height, width = image.shape[:2]
-    shift = jax.random.uniform(shift_key, (2,), minval=-SHIFT_FRACTION, maxval=SHIFT_FRACTION)
+    shift = jax.random.uniform(shift_key, (2,), minval=-shift_fraction, maxval=shift_fraction)
     shift = shift * jnp.array([height, width])
     rows, cols = jnp.meshgrid(
         jnp.arange(height, dtype=jnp.float32), jnp.arange(width, dtype=jnp.float32), indexing="ij"
@@ -143,6 +110,14 @@ def augment_image(key: PRNGKeyArray, image: Float[Array, "h w c"]) -> Float[Arra
 
 
 @jax.jit
-def augment(key: PRNGKeyArray, images: UInt8[Array, "n h w c"]) -> Float[Array, "n h w c"]:
+def augment_batch(
+    key: PRNGKeyArray,
+    images: UInt8[Array, "n h w c"],
+    rotation_degrees: float,
+    shift_fraction: float,
+) -> Float[Array, "n h w c"]:
     unit = to_unit(images)
-    return jax.vmap(augment_image)(jax.random.split(key, unit.shape[0]), unit)
+    keys = jax.random.split(key, unit.shape[0])
+    return jax.vmap(augment_image, in_axes=(0, 0, None, None))(
+        keys, unit, rotation_degrees, shift_fraction
+    )
