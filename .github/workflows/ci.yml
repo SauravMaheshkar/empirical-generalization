@@ -6,16 +6,21 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  UV_INDEX: https://download.pytorch.org/whl/cpu
+  UV_INDEX_STRATEGY: unsafe-best-match
+
 jobs:
-  lint:
+  checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.2
         with:
-          # Match the local interpreter; unpinned, uv picks the newest CPython.
           python-version: "3.13"
           enable-cache: true
-      - run: uv sync --only-dev
-      - run: uv run --only-dev ruff check .
-      - run: uv run --only-dev ruff format --check .
+      - run: uv sync --all-packages
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync ty check
+      - run: uv run --no-sync pytest

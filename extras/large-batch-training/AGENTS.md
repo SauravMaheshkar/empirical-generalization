@@ -1,9 +1,0 @@
-- **Scope**: This folder is its own uv project. Never import from, or edit, anything outside it.
-- flax nnx for models, orbax for checkpoints, optax for Adam, grain for data, scipy for L-BFGS-B.
-- Scripts run from this folder: default config paths are relative (`configs/common.py`), and runs live under `--workdir` (default `artifacts`), which each script defines and passes down. `src/` never holds a path: `models.load_model` takes a run folder (`workdir / name`).
-- The editable install enables scripts to import `src.*`.
-- BatchNorm always normalises with batch statistics, as Keras 1 `mode=2` did: every call passes `use_running_average=False`, so the `nnx.BatchStat` running statistics are never read and the loss depends only on the `nnx.Param` weights. Never call `model.eval()`: it flips BatchNorm to running averages too. Dropout is off exactly when a model gets no `rngs`. Checkpoints store the `nnx.Param` state alone.
-- The loss is defined once, per chunk in `loss.chunk_loss` and averaged over chunks by `loss.evaluate` and `sharpness.sharpness`'s gradient: mean cross-entropy, dropout off, examples in dataset order, BN statistics per chunk of the run's `eval_chunk` (5000). Datasets must be multiples of it.
-- Large batches are exact. Never add gradient accumulation or ghost batch norm. A model whose large batch doesn't fit is deferred instead.
-- Small- and large-batch runs of one seed start from the same initial weights, the first of `jax.random.split(jax.random.key(seed), 3)`; training noise and the random subspace draw from the seed's other two streams.
-- Run experiments locally one at a time, never in parallel.
